@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="de"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Punktekonto</title>
+<style>
+:root{color-scheme:light dark;--bg:#f0effa;--card:#fff;--ink:#1f1a44;--acc:#5b45d6;--on:#fff;--bar:#ffc53d;--line:#d8d4ef}
+@media(prefers-color-scheme:dark){:root{--bg:#15122b;--card:#221d42;--ink:#eeebff;--acc:#a794ff;--on:#15122b;--line:#3b3466}}
+body{font:17px/1.5 ui-rounded,"SF Pro Rounded",system-ui,sans-serif;background:var(--bg);color:var(--ink);max-width:780px;margin:auto;padding:16px}
+header,.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}header h1{margin:0 auto 0 0}
+.card{background:var(--card);border-radius:18px;padding:16px;margin:12px 0}
+.points{font-size:2rem;font-weight:800;margin-left:auto;font-variant-numeric:tabular-nums}
+.track{height:12px;border-radius:9px;background:var(--line)}.track i{display:block;height:100%;border-radius:9px;background:var(--bar)}
+input,select,button{font:inherit;padding:9px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);min-width:0}
+button{background:var(--acc);color:var(--on);border:0;font-weight:600;cursor:pointer}
+.clock{font-size:1.5rem;font-variant-numeric:tabular-nums}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}td{padding:6px;border-bottom:1px solid var(--line);white-space:nowrap}
+#msg{font-weight:700}
+</style>
+<header><h1>Punktekonto</h1><span id="who"></span></header>
+<p id="msg" role="alert"></p>
+<main id="app"></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// HIER deine zwei Werte aus Supabase eintragen (NIE den secret/service_role Key!)
+const URL_ = "https://DEIN-PROJEKT.supabase.co";
+const KEY = "DEIN-PUBLISHABLE-ODER-ANON-KEY";
+
+const sb = supabase.createClient(URL_, KEY);
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => "&#" + c.charCodeAt(0) + ";");
+let token = localStorage.getItem("pk"), data, loaded, filter = "", audio;
+
+function msg(t) { $("#msg").textContent = t; }
+function setToken(t) { token = t; t ? localStorage.setItem("pk", t) : localStorage.removeItem("pk"); }
+
+async function api(action = "state", a = {}) {
+  const r = await sb.rpc("pk_api", { p_token: token, p_action: action, a });
+  if (r.error) {
+    if (r.error.message === "ABGEMELDET") { setToken(null); render(); }
+    else msg(r.error.message);
+    return false;
+  }
+  if (action === "logout") { setToken(null); data = null; }
+  else { data = r.data; loaded = Date.now(); }
+  msg(""); render(); return true;
+}
+
+function beep() {
+  if (!audio) return;
+  for (let i = 0; i < 6; i++) {
+    const o = audio.createOscillator(), t = audio.currentTime + i / 2;
+    o.frequency.value = 880; o.connect(audio.destination); o.start(t); o.stop(t + .3);
+  }
+}
+document.addEventListener("click", () => { audio ??= new AudioContext(); audio.resume(); });
+
+function render() {
+  if (!token) {
+    $("#who").innerHTML = "";
+    $("#app").innerHTML = `<form class="card row" data-do="login">
+      <input name="name" placeholder="Name" autocomplete="username" required>
+      <input name="pw" type="password" placeholder="Passwort" autocomplete="current-password" required>
+      <button>Anmelden</button></form>`;
+    return;
+  }
+  if (!data) return;
+  const { me, users, tx } = data;
+  const max = Math.max(1, ...users.map(u => u.points));
+  $("#who").innerHTML = `${esc(me.name)} <button data-act="logout">Abmelden</button>`;
+  let h = users.map((u, i) => {
+    const mine = u.active && (me.admin || me.id === u.id);
+    return `<section class="card">
+      <div class="row"><strong>${i + 1}. ${esc(u.name)}${u.active ? "" : " (gesperrt)"}</strong><span class="points">${u.points}</span></div>
+      <div class="track"><i style="width:${Math.max(0, u.points) / max * 100}%"></i></div>
+      ${mine ? `<div class="row" style="margin-top:12px">
+        <span class="clock" data-id="${u.id}" data-rest="${u.rest}" data-run="${u.running}">00:00</span>
+        <button data-act="${u.running ? "stop" : "start"}" data-id="${u.id}">${u.running ? "Stopp" : "Timer starten"}</button>
+        <form class="row" data-do="minutes" data-id="${u.id}"><input name="n" type="number" min="1" max="1440" placeholder="Minuten" required><button>Abziehen</button></form></div>` : ""}
+      ${me.admin ? `<div class="row" style="margin-top:8px"><button data-act="reset" data-id="${u.id}">Neues Passwort</button>
+        <button data-act="toggle" data-id="${u.id}">${u.active ? "Sperren" : "Entsperren"}</button></div>` : ""}
+    </section>`;
+  }).join("");
+  if (me.admin) {
+    h += `<h2>Konto anlegen</h2><form class="card row" data-do="create">
+      <input name="name" placeholder="Name" maxlength="30" required>
+      <input name="pw" type="password" placeholder="Passwort (ab 6 Zeichen)" autocomplete="new-password" minlength="6" required>
+      <button>Konto anlegen</button></form>
+      <h2>Punkte buchen</h2><form class="card row" data-do="book">
+      <select name="id">${users.filter(u => u.active).map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("")}</select>
+      <input name="n" type="number" placeholder="Punkte (+/−)" required><input name="note" placeholder="Wofür?"><button>Buchen</button></form>
+      <h2>Transaktionen</h2><div class="card"><div class="row">
+      <select id="filter"><option value="">Alle</option>${users.map(u => `<option ${u.name === filter ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
+      <button data-act="csv">CSV laden</button></div><div class="scroll"><table>
+      ${tx.filter(t => !filter || t.name === filter).map(t => `<tr><td>${t.day}</td><td>${esc(t.name)}</td><td>${t.points > 0 ? "+" : ""}${t.points}</td><td>${esc(t.note)}</td>
+      <td>${t.can_undo ? `<button data-act="undo" data-id="${t.id}">Storno</button>` : ""}</td></tr>`).join("")}</table></div></div>`;
+  }
+  h += `<form class="card row" data-do="password"><input name="pw" type="password" placeholder="Mein neues Passwort" autocomplete="new-password" minlength="6" required><button>Passwort ändern</button></form>`;
+  $("#app").innerHTML = h;
+  tick();
+}
+
+function tick() {
+  document.querySelectorAll(".clock").forEach(c => {
+    if (c.dataset.run !== "true") return;
+    const rest = Math.max(0, c.dataset.rest - (Date.now() - loaded) / 1000);
+    const s = Math.floor(1200 - rest);
+    c.textContent = [s / 60, s % 60].map(v => String(Math.floor(v)).padStart(2, "0")).join(":");
+    if (!rest) { c.dataset.run = "false"; beep(); setTimeout(() => api("stop", { id: +c.dataset.id }), 3500); }
+  });
+}
+setInterval(tick, 500);
+
+function csv() {
+  const rows = [["Tag", "Name", "Punkte", "Notiz"], ...data.tx.map(t => [t.day, t.name, t.points, t.note])];
+  const cell = v => '"' + String(v ?? "").replace(/^([=+@]|-(?!\d))/, "'$1").replace(/"/g, '""') + '"';
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["\ufeff" + rows.map(r => r.map(cell).join(";")).join("\n")], { type: "text/csv" }));
+  a.download = "punkte.csv"; a.click();
+}
+
+document.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target, v = Object.fromEntries(new FormData(f)), act = f.dataset.do;
+  if (act === "login") {
+    const r = await sb.rpc("pk_login", { p_name: v.name, p_pw: v.pw });
+    if (r.error || !r.data) return msg(r.error ? r.error.message : "Falsch, oder 5 Minuten gesperrt.");
+    setToken(r.data); return api();
+  }
+  if (f.dataset.id) v.id = +f.dataset.id;
+  if (await api(act, v) && act === "password") msg("Passwort geändert.");
+});
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]");
+  if (!b) return;
+  const act = b.dataset.act, a = { id: +b.dataset.id };
+  if (act === "csv") return csv();
+  if (act === "reset") { a.pw = prompt("Neues Passwort (ab 6 Zeichen):"); if (!a.pw) return; }
+  if ((act === "undo" || act === "toggle") && !confirm("Wirklich?")) return;
+  api(act, a);
+});
+document.addEventListener("change", e => { if (e.target.id === "filter") { filter = e.target.value; render(); } });
+// Aktualisieren, aber nicht während jemand etwas eintippt
+setInterval(() => { if (token && !document.activeElement.matches("input,select")) api(); }, 30000);
+render(); if (token) api();
+</script>
+</html>
